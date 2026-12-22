@@ -17,7 +17,7 @@ printf '%s\n' 'cfg80211: failed to load regulatory.db' | target/release/bootwhy 
 ```text
 Bootwhy | input | 1 nonempty line
 
-Wireless regulatory database load failed (matches 1) | high confidence in symptom
+[warning] Wireless regulatory database load failed (matches 1) | high confidence in symptom
   Check wireless-regdb and iw reg get. If the driver loads early, check for regulatory.db in the initramfs.
 ```
 
@@ -29,6 +29,12 @@ Run `bootwhy --tui` in a terminal. Use Tab or the left and right arrows to
 switch between findings, startup timing, hardware and history. Scroll with
 the up and down arrows, press **r** to refresh, and **q** to quit.
 Opening a tab reads fresh data and never records a sample.
+
+In **Timing**, press `[` and `]` to select a phase. Horizontal bars show
+the order and duration of the reported phases. The selected phase shows
+its cumulative start and end in milliseconds and its share of startup.
+Systemd rounds these values. The History chart reads left to right from
+oldest to newest, scaled to the longest saved boot in the displayed window.
 
 `bootwhy --hardware --json` reports the CPU vendor and counts of PCI display
 and NVMe controllers. The inventory reads /proc/cpuinfo and Linux sysfs.
@@ -56,6 +62,21 @@ journalctl -k -b -o cat --no-pager | bootwhy memory --input -
 | drivers | Slow initialization calls, driver probe timeouts and GPU events |
 | gpu | NVIDIA Xid and adapter failures, AMD GPU initialization failures and ring timeouts |
 | sleep | Suspend interruptions and device resume errors |
+| pcie | Fatal PCIe errors, link training and readiness failures |
+| nvme | Controller initialization failures and command timeouts |
+| crash | Kernel panic, oops and watchdog lockup messages |
+
+Findings appear in descending severity order from critical through high,
+warning and notice. A possible link appears when a recognized precursor
+occurs within the previous 20 nonempty lines of the same input. For example,
+an NVMe timeout followed by a block I/O error suggests checking whether
+both messages refer to the same drive. Bootwhy retains no device identifiers.
+Use one boot per input file. Correlations can include evidence outside the
+selected topic and never span separate scans.
+
+For crash analysis, try `bootwhy crash --previous` or supply saved messages
+with `--input`. A panic may interrupt journal writes. This command reads
+message text and cannot recover missing entries or decode memory dumps.
 
 Run `bootwhy drivers` to check how many kernel initialization timings are
 available. Zero means no usable initcall timings were found. The kernel
@@ -142,6 +163,20 @@ The check cannot verify which image booted, resolve symlinks or validate
 the database signature. Each external timing or image listing is limited
 to 16 MiB.
 
+## Standalone HTML reports
+
+```sh
+bootwhy --html > findings.html
+bootwhy crash --input saved.log --html > crash.html
+bootwhy --timing --html > startup.html
+bootwhy --history --html > history.html
+```
+
+Open the generated file locally. Each document contains its own styles,
+uses no scripts or network resources, and includes only the selected report.
+Review the symptoms and timing details before sharing. Shell redirection
+replaces an existing file with the same name.
+
 ## Privacy and automation
 
 Bootwhy reads messages locally, keeps aggregate results, and writes no logs.
@@ -150,7 +185,7 @@ and leaves system settings untouched. Treat exported journals as sensitive.
 Use synthetic messages in bug reports.
 
 JSON includes the source, optional topic, nonempty line totals and findings.
-Each finding has an ID, confidence, summary, suggested next check, match count and a
+Each finding has an ID, severity, confidence, correlations, summary, suggested next check, match count and a
 previous count (null outside comparison mode). A zero current count can
 appear when a symptom matched only in the previous boot.
 

@@ -1,4 +1,4 @@
-//! Read one stream of boot messages and retain only counts for known symptoms.
+//! Read one stream of boot messages and retain only aggregate evidence for known symptoms.
 use serde::Serialize;
 use std::io::{self, BufRead, Read};
 
@@ -14,6 +14,9 @@ pub enum Topic {
     Drivers,
     Gpu,
     Sleep,
+    Pcie,
+    Nvme,
+    Crash,
 }
 
 struct Rule {
@@ -165,6 +168,152 @@ const RULES: &[Rule] = &[
                 || s.contains("pm: resume failed")
         },
     },
+    Rule {
+        id: "pcie_fatal",
+        topics: &[Pcie, Drivers],
+        summary: "PCIe reported a fatal uncorrected error",
+        next: "Check the first AER entry and whether link recovery succeeded. Identify the affected device locally.",
+        matches: |s| {
+            s.contains("pcie bus error: severity=uncorrected (fatal)")
+                || s.contains("aer: uncorrected (fatal) error received")
+        },
+    },
+    Rule {
+        id: "pcie_link",
+        topics: &[Pcie, Drivers],
+        summary: "PCIe link training or device readiness timed out",
+        next: "Check the port and downstream device in the kernel journal for a later successful link.",
+        matches: |s| {
+            (s.contains("pcie") || s.starts_with("pci "))
+                && (s.contains("link training failed")
+                    || s.contains("link never came up")
+                    || s.contains("data link layer link active not set")
+                    || (s.contains("not ready") && s.contains("giving up")))
+        },
+    },
+    Rule {
+        id: "nvme_init",
+        topics: &[Nvme, Storage, Drivers],
+        summary: "NVMe controller initialization failed",
+        next: "Check whether the controller recovered and whether its namespaces appeared before filesystem mounts.",
+        matches: |s| {
+            s.starts_with("nvme ")
+                && (s.contains("device not ready; aborting")
+                    || s.contains("removing after probe failure")
+                    || s.contains("identify controller failed"))
+        },
+    },
+    Rule {
+        id: "nvme_timeout",
+        topics: &[Nvme, Storage, Drivers],
+        summary: "NVMe command timed out",
+        next: "Check for controller resets, subsequent I/O errors and whether the drive returned to service.",
+        matches: |s| {
+            s.starts_with("nvme ")
+                && (s.contains("timeout, resetting controller")
+                    || s.contains("timeout, aborting")
+                    || s.contains("timeout, reset controller"))
+        },
+    },
+    Rule {
+        id: "kernel_panic",
+        topics: &[Crash, Kernel],
+        summary: "Kernel panic recorded",
+        next: "Preserve any available crash log. Check the first fault before the panic and compare with a known working kernel.",
+        matches: |s| s.starts_with("kernel panic - not syncing:") || s.starts_with("kernel panic:"),
+    },
+    Rule {
+        id: "kernel_oops",
+        topics: &[Crash, Kernel],
+        summary: "Kernel fault or oops recorded",
+        next: "Inspect the first fault and its call trace locally. Check the kernel version and loaded modules.",
+        matches: |s| {
+            s.starts_with("oops:")
+                || s.starts_with("bug: unable to handle")
+                || s.starts_with("general protection fault:")
+                || s.starts_with("kernel bug at ")
+        },
+    },
+    Rule {
+        id: "lockup",
+        topics: &[Crash, Kernel],
+        summary: "Kernel watchdog detected a CPU lockup",
+        next: "Inspect the watchdog trace for the blocked task and compare repeated incidents across boots.",
+        matches: |s| {
+            s.contains("watchdog: bug: soft lockup")
+                || s.contains("watchdog: watchdog detected hard lockup")
+                || s.contains("watchdog: hard lockup")
+        },
+    },
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Severity {
+    Critical,
+    High,
+    Warning,
+    Notice,
+}
+
+impl Severity {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Critical => "critical",
+            Self::High => "high",
+            Self::Warning => "warning",
+            Self::Notice => "notice",
+        }
+    }
+}
+
+fn severity(id: &str) -> Severity {
+    match id {
+        "kernel_panic" | "pcie_fatal" | "io_error" => Severity::Critical,
+        "kernel_oops" | "lockup" | "oom_kill" | "nvme_init" | "nvme_timeout" | "pcie_link"
+        | "mount_failed" | "unit_failed" | "nvidia_init" | "amd_init" => Severity::High,
+        "slow_initcall" | "firmware_load" => Severity::Notice,
+        _ => Severity::Warning,
+    }
+}
+
+// A short line window is evidence of ordering only. No device identifiers are retained.
+const LINKS: &[(&str, &str, &str)] = &[
+    (
+        "pcie_fatal",
+        "nvme_init",
+        "A fatal PCIe error preceded NVMe initialization failure. Check whether the controller uses the affected port.",
+    ),
+    (
+        "pcie_link",
+        "nvme_init",
+        "A PCIe link problem preceded NVMe initialization failure. Check the controller's upstream port.",
+    ),
+    (
+        "nvme_timeout",
+        "io_error",
+        "An NVMe timeout preceded a block error. Check whether both messages concern the same drive.",
+    ),
+    (
+        "nvme_init",
+        "mount_failed",
+        "NVMe initialization failed before a mount failure. Check whether that mount needs the missing drive.",
+    ),
+    (
+        "mount_failed",
+        "dependency_failed",
+        "A mount failure preceded the dependency failure. Check whether the unit requires that mount.",
+    ),
+    (
+        "kernel_oops",
+        "kernel_panic",
+        "A kernel fault preceded the panic. Start with the earlier fault trace.",
+    ),
+    (
+        "lockup",
+        "kernel_panic",
+        "A watchdog lockup preceded the panic. Inspect the blocked task first.",
+    ),
 ];
 
 #[derive(Debug)]
@@ -172,6 +321,7 @@ pub struct Scan {
     pub lines: usize,
     pub initcall_timings: usize,
     counts: [usize; RULES.len()],
+    linked: [bool; LINKS.len()],
 }
 
 pub fn scan(mut input: impl BufRead) -> io::Result<Scan> {
@@ -179,7 +329,9 @@ pub fn scan(mut input: impl BufRead) -> io::Result<Scan> {
         lines: 0,
         initcall_timings: 0,
         counts: [0; RULES.len()],
+        linked: [false; LINKS.len()],
     };
+    let mut last_seen = [0usize; LINKS.len()];
     let mut buf = Vec::new();
     const LIMIT: u64 = 1024 * 1024;
     loop {
@@ -203,6 +355,17 @@ pub fn scan(mut input: impl BufRead) -> io::Result<Scan> {
         for (count, rule) in scan.counts.iter_mut().zip(RULES) {
             if (rule.matches)(line.trim()) {
                 *count += 1;
+                for (i, &(earlier, later, _)) in LINKS.iter().enumerate() {
+                    if rule.id == earlier {
+                        last_seen[i] = scan.lines;
+                    }
+                    if rule.id == later
+                        && last_seen[i] > 0
+                        && (1..=20).contains(&(scan.lines - last_seen[i]))
+                    {
+                        scan.linked[i] = true;
+                    }
+                }
             }
         }
     }
@@ -215,6 +378,8 @@ pub fn scan(mut input: impl BufRead) -> io::Result<Scan> {
 #[derive(Serialize, Debug)]
 pub struct Finding {
     pub id: &'static str,
+    pub severity: Severity,
+    pub correlations: Vec<&'static str>,
     pub confidence: &'static str,
     pub summary: &'static str,
     pub next: &'static str,
@@ -224,7 +389,7 @@ pub struct Finding {
 
 impl Scan {
     pub fn findings(&self, topic: Option<Topic>, previous: Option<&Scan>) -> Vec<Finding> {
-        RULES
+        let mut findings: Vec<_> = RULES
             .iter()
             .enumerate()
             .filter_map(|(i, rule)| {
@@ -237,6 +402,14 @@ impl Scan {
                 }
                 Some(Finding {
                     id: rule.id,
+                    severity: severity(rule.id),
+                    correlations: LINKS
+                        .iter()
+                        .zip(self.linked)
+                        .filter_map(|(&(_, later, hint), seen)| {
+                            (seen && later == rule.id).then_some(hint)
+                        })
+                        .collect(),
                     confidence: match rule.id {
                         "probe_timeout" | "suspend_failed" | "amd_timeout" => "medium",
                         _ => "high",
@@ -247,7 +420,9 @@ impl Scan {
                     previous,
                 })
             })
-            .collect()
+            .collect();
+        findings.sort_by_key(|finding| finding.severity);
+        findings
     }
 }
 pub mod timing;

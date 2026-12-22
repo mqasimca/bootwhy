@@ -54,9 +54,7 @@ pub fn parse(time: &[u8], blame: &[u8]) -> Option<Timing> {
     let mut phases_ms = std::collections::BTreeMap::new();
     for phase in phases.split(" + ") {
         let (duration, label) = phase.trim_end_matches(')').split_once(" (")?;
-        let known = ["firmware", "loader", "kernel", "initrd", "userspace"]
-            .into_iter()
-            .find(|name| *name == label)?;
+        let known = PHASES.into_iter().find(|name| *name == label)?;
         phases_ms.insert(known, millis(duration)?);
     }
     let units: Vec<Unit> = serde_json::from_slice(blame).ok()?;
@@ -77,14 +75,24 @@ pub fn parse(time: &[u8], blame: &[u8]) -> Option<Timing> {
     })
 }
 
+pub const PHASES: [&str; 5] = ["firmware", "loader", "kernel", "initrd", "userspace"];
+
 impl Timing {
+    pub fn phases(&self) -> impl Iterator<Item = (&'static str, u64)> + '_ {
+        PHASES
+            .into_iter()
+            .filter_map(|name| self.phases_ms.get(name).map(|&ms| (name, ms)))
+    }
+
     pub fn render(&self, mut out: impl Write) -> std::io::Result<()> {
         writeln!(out, "Startup finished in {} ms", self.total_ms)?;
-        for name in ["firmware", "loader", "kernel", "initrd", "userspace"] {
-            if let Some(ms) = self.phases_ms.get(name) {
-                writeln!(out, "  {name:<10} {ms:>8} ms")?;
-            }
+        for (name, ms) in self.phases() {
+            writeln!(out, "  {name:<10} {ms:>8} ms")?;
         }
+        self.render_details(out)
+    }
+
+    pub fn render_details(&self, mut out: impl Write) -> std::io::Result<()> {
         writeln!(
             out,
             "\nServices taking at least 1 s to activate ({})",

@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bootwhy · Diagnostics</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f2f5f5;color:#132e35;font:16px/1.55 system-ui,sans-serif}
+main{margin:auto;max-width:860px;padding:clamp(18px,5vw,60px)}
+header,footer,.meta{color:#486268;font-size:.875rem}
+header{font-weight:800;letter-spacing:.18em;border-top:4px solid #08776f;padding-top:12px;color:#08625b}
+h1{font-size:clamp(2rem,6vw,3.4rem);line-height:1.1;letter-spacing:-.04em;margin:32px 0 14px}
+h2{font-size:1.2rem;margin:32px 0 8px;line-height:1.3}
+article{--accent:#176873;border-left:5px solid var(--accent);padding:18px 24px;background:white;border-radius:5px;margin:20px 0;break-inside:avoid}
+article h2{margin:6px 0}
+article p{margin:8px 0}
+.critical{--accent:#ae243d}.high{--accent:#a44312}.warning{--accent:#795605}
+b{color:var(--accent);text-transform:uppercase;letter-spacing:.12em;font-size:.72rem}
+.hint{background:#eef5f5;padding:12px}
+.total{font-size:2rem;color:#08625b;margin:0;font-weight:650}
+.row{display:grid;grid-template-columns:6em 1fr auto;align-items:center;gap:12px;font-size:.9rem;margin:12px 0;font-variant-numeric:tabular-nums}
+.row div{background:#dae5e5}.row i{display:block;background:#08776f;height:12px}
+.row strong{text-align:right;min-width:6em}
+.node{border-left:2px solid #08776f;padding:3px 10px}
+footer{margin-top:40px;border-top:1px solid #b0c7ca;padding-top:12px}
+@media print{body{background:white}.row i{print-color-adjust:exact}}
+</style>
+</head>
+<body><main><header>BOOTWHY / LINUX</header>

@@ -12,7 +12,7 @@ use std::{
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Sample {
-    total_ms: u64,
+    pub total_ms: u64,
     firmware_ms: Option<u64>,
     loader_ms: Option<u64>,
     kernel_ms: Option<u64>,
@@ -112,6 +112,20 @@ pub fn load() -> io::Result<Vec<Sample>> {
 
 pub fn render(samples: &[Sample], mut out: impl Write) -> io::Result<()> {
     writeln!(out, "Recorded samples (oldest first) | milliseconds")?;
+    let peak = samples
+        .iter()
+        .map(|s| s.total_ms)
+        .max()
+        .unwrap_or_default()
+        .max(1);
+    let trend: String = samples
+        .iter()
+        .map(|s| {
+            let i = (u128::from(s.total_ms) * 7 / u128::from(peak)) as usize;
+            ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'][i]
+        })
+        .collect();
+    writeln!(out, "{trend}  Peak {peak} ms")?;
     writeln!(
         out,
         "    Total     Change     Kernel     Initrd  Userspace   Slow services"

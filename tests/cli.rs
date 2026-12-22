@@ -348,6 +348,9 @@ fn local_history_is_opt_in_and_private() -> Result {
     assert_eq!(samples.len(), 2);
     assert_eq!(samples[0]["longest_chain_activation_ms"], 61500);
     assert!(String::from_utf8(run(&["--history"])?.stdout)?.contains("+0"));
+    let html = run(&["--history", "--html"])?;
+    private(&html);
+    assert!(String::from_utf8(html.stdout)?.contains("Sample 2"));
     fs::write(&first, "PRIVATE_MARKER")?;
     let bad = run(&["--history"])?;
     private(&bad);
@@ -393,5 +396,80 @@ fn interactive_mode_requires_a_terminal() -> Result {
     ] {
         assert_eq!(cli().args(args).output()?.status.code(), Some(2));
     }
+    Ok(())
+}
+
+#[test]
+fn severity_and_storage_links() -> Result {
+    let messages=b"Failed to start system suspend\npcieport demo: PCIe Bus Error: severity=Uncorrected (Fatal)\nnvme nvme0: Removing after probe failure status: -5\nFailed to mount test\nDependency failed for example";
+    let out = pipe(&["--json"], messages)?;
+    let v: Value = serde_json::from_slice(&out.stdout)?;
+    let rows = v["findings"].as_array().ok_or("missing rows")?;
+    assert_eq!(rows[0]["id"], "pcie_fatal");
+    assert_eq!(rows[0]["severity"], "critical");
+    for id in ["nvme_init", "mount_failed", "dependency_failed"] {
+        assert!(
+            rows.iter()
+                .any(|f| f["id"] == id && f["correlations"][0].is_string())
+        );
+    }
+    let clean=scan(&b"pcieport mock: PCIe Bus Error: severity=Corrected\nnvme mock: 4/0/0 default/read/poll queues"[..])?;
+    assert!(clean.findings(None, None).is_empty());
+    Ok(())
+}
+
+#[test]
+fn correlation_requires_order_and_proximity() -> Result {
+    let earlier = "nvme nvme0: I/O 12 QID 1 timeout, resetting controller\n";
+    let later = "I/O error, dev mock\n";
+    let old = scan(earlier.as_bytes())?;
+    for (text, expected) in [
+        (format!("{earlier}{}{later}", "x\n".repeat(19)), 1),
+        (format!("{earlier}{}{later}", "x\n".repeat(20)), 0),
+        (format!("{later}{earlier}"), 0),
+        (later.to_owned(), 0),
+    ] {
+        let findings = scan(text.as_bytes())?.findings(Some(Topic::Storage), Some(&old));
+        let io = findings
+            .iter()
+            .find(|f| f.id == "io_error")
+            .ok_or("missing io")?;
+        assert_eq!(io.correlations.len(), expected);
+    }
+    Ok(())
+}
+
+#[test]
+fn crash_and_link_diagnostics() -> Result {
+    let messages=b"pcieport mock: link training failed\nnvme mock: Device not ready; aborting reset\nOops: 0000\nwatchdog: BUG: soft lockup - CPU stuck\nKernel panic - not syncing: fatal exception";
+    let s = scan(&messages[..])?;
+    let crash = s.findings(Some(Topic::Crash), None);
+    assert_eq!(crash.len(), 3);
+    assert_eq!(crash[0].id, "kernel_panic");
+    assert_eq!(crash[0].correlations.len(), 2);
+    assert_eq!(s.findings(Some(Topic::Nvme), None)[0].correlations.len(), 1);
+    assert_eq!(s.findings(Some(Topic::Pcie), None).len(), 1);
+    Ok(())
+}
+
+#[test]
+fn offline_html_is_private() -> Result {
+    let out = pipe(
+        &["--html", "crash"],
+        b"Oops: PRIVATE_MARKER\nKernel panic - not syncing: <script>PRIVATE_MARKER</script>",
+    )?;
+    private(&out);
+    let html = String::from_utf8(out.stdout)?;
+    assert!(html.contains("Possible link") && html.contains("class=critical"));
+    assert!(!html.contains("<script"));
+    assert!(html.contains("default-src 'none'"));
+    assert!(html.trim_end().ends_with("</html>"));
+    let timing = cli().args(["--timing", "--html"]).output()?;
+    private(&timing);
+    assert!(String::from_utf8(timing.stdout)?.contains("62350 ms"));
+    assert_eq!(
+        cli().args(["--html", "--json"]).output()?.status.code(),
+        Some(2)
+    );
     Ok(())
 }

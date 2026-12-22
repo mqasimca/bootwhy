@@ -1,5 +1,6 @@
 mod hardware;
 mod history;
+mod html;
 mod source;
 mod tui;
 use bootwhy::{Finding, Topic};
@@ -56,6 +57,9 @@ struct Cli {
     /// Check current startup against at least three saved samples
     #[arg(long, conflicts_with_all=["timing","topic","previous","compare","input","initramfs","history","record"])]
     regression: bool,
+    /// Print a standalone HTML report for findings, timing or history
+    #[arg(long,conflicts_with_all=["json","hardware","regression"])]
+    html: bool,
     /// Emit JSON
     #[arg(long)]
     json: bool,
@@ -108,12 +112,21 @@ fn render(report: &Report, json: bool, mut out: impl Write) -> io::Result<()> {
         )?;
     }
     for f in &report.findings {
-        write!(out, "\n{} (matches {}", f.summary, f.matches)?;
+        write!(
+            out,
+            "\n[{}] {} (matches {}",
+            f.severity.label(),
+            f.summary,
+            f.matches
+        )?;
         if let Some(n) = f.previous {
             write!(out, ", previous boot {n}")?;
         }
         writeln!(out, ") | {} confidence in symptom", f.confidence)?;
         if f.matches > 0 {
+            for hint in &f.correlations {
+                writeln!(out, "  Possible link | {hint}")?;
+            }
             writeln!(out, "  {}", f.next)?;
         }
     }
@@ -160,6 +173,8 @@ fn run(cli: Cli) -> Result<(), &'static str> {
         let out = io::stdout().lock();
         return written(if cli.json {
             json(&samples, out)
+        } else if cli.html {
+            html::history(&samples, out)
         } else {
             history::render(&samples, out)
         });
@@ -172,6 +187,8 @@ fn run(cli: Cli) -> Result<(), &'static str> {
         let out = io::stdout().lock();
         return written(if cli.json {
             json(&timing, out)
+        } else if cli.html {
+            html::timing(&timing, out)
         } else {
             timing.render(out)
         });
@@ -204,6 +221,9 @@ fn run(cli: Cli) -> Result<(), &'static str> {
         previous_lines: previous.as_ref().map(|s| s.lines),
         findings,
     };
+    if cli.html {
+        return written(html::findings(&report, io::stdout().lock()));
+    }
     written(render(&report, cli.json, io::stdout().lock()))
 }
 

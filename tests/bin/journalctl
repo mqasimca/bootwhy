@@ -1,0 +1,13 @@
+#!/bin/sh
+set -eu
+echo PRIVATE_MARKER >&2
+case "$*" in
+  '--quiet --no-pager -o cat -b 0 _TRANSPORT=kernel + _PID=1')
+    echo 'Failed to mount PRIVATE_MARKER'
+    ;;
+  '--quiet --no-pager -o cat -b -1 _TRANSPORT=kernel + _PID=1')
+    echo 'Failed to start PRIVATE_MARKER'
+    ;;
+  *) exit 2 ;;
+esac
+exit "${FAKE_STATUS:-0}"

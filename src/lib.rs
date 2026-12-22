@@ -153,3 +153,31 @@ impl Scan {
             .collect()
     }
 }
+pub mod timing;
+
+/// Match only conventional firmware locations in a plain lsinitcpio listing.
+pub fn has_regulatory_db(listing: &[u8]) -> bool {
+    String::from_utf8_lossy(listing).lines().any(|line| {
+        let path = line.trim_start_matches("./").trim_start_matches('/');
+        let path = path.strip_prefix("usr/").unwrap_or(path);
+        matches!(
+            path,
+            "lib/firmware/regulatory.db"
+                | "lib/firmware/regulatory.db.zst"
+                | "lib/firmware/regulatory.db.xz"
+        )
+    })
+}
+
+impl Finding {
+    pub fn apply_image_evidence(&mut self, listed: bool) {
+        if self.id != "regulatory_db" || self.matches == 0 {
+            return;
+        }
+        self.next = if listed {
+            "The supplied image lists regulatory.db. Verify the booted image, database signature and kernel messages for a later successful load."
+        } else {
+            "The supplied image lacks a standard regulatory.db entry. Check that this image booted and the driver loaded before the root filesystem was mounted."
+        };
+    }
+}

@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+[ "$1" = --list ] && [ "$2" = --nocolor ] && [ -f "$3" ] || exit 2
+echo PRIVATE_MARKER >&2
+echo 'usr/lib/firmware/regulatory.db.p7s'
+echo PRIVATE_MARKER
+case "$3" in
+  */Cargo.toml) echo ./usr/lib/firmware/regulatory.db.zst ;;
+  */Cargo.lock) exit 1 ;;
+esac

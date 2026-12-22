@@ -1,0 +1,103 @@
+use serde::{Deserialize, Serialize};
+use std::io::Write;
+
+#[derive(Serialize)]
+pub struct Timing {
+    pub total_ms: u64,
+    pub phases_ms: std::collections::BTreeMap<&'static str, u64>,
+    pub slow_services: Vec<SlowService>,
+}
+
+#[derive(Deserialize)]
+struct Unit {
+    unit: String,
+    time: u64,
+}
+
+#[derive(Serialize)]
+pub struct SlowService {
+    pub blame_row: usize,
+    pub duration_ms: u64,
+}
+
+fn millis(s: &str) -> Option<u64> {
+    let mut sum = 0.0;
+    let mut parts = s.split_whitespace().peekable();
+    parts.peek()?;
+    for part in parts {
+        let (value, scale) = [
+            ("min", 60000.),
+            ("ms", 1.),
+            ("us", 0.001),
+            ("s", 1000.),
+            ("h", 3600000.),
+        ]
+        .into_iter()
+        .find_map(|(unit, scale)| part.strip_suffix(unit).map(|v| (v, scale)))?;
+        let n: f64 = value.parse().ok()?;
+        if !n.is_finite() || n < 0. {
+            return None;
+        }
+        sum += n * scale;
+    }
+    (sum < u64::MAX as f64).then(|| sum.round() as u64)
+}
+
+pub fn parse(time: &[u8], blame: &[u8]) -> Option<Timing> {
+    let line = std::str::from_utf8(time)
+        .ok()?
+        .lines()
+        .next()?
+        .strip_prefix("Startup finished in ")?;
+    let (phases, total) = line.split_once(" = ")?;
+    let mut phases_ms = std::collections::BTreeMap::new();
+    for phase in phases.split(" + ") {
+        let (duration, label) = phase.trim_end_matches(')').split_once(" (")?;
+        let known = ["firmware", "loader", "kernel", "initrd", "userspace"]
+            .into_iter()
+            .find(|name| *name == label)?;
+        phases_ms.insert(known, millis(duration)?);
+    }
+    let units: Vec<Unit> = serde_json::from_slice(blame).ok()?;
+    let slow_services = units
+        .into_iter()
+        .enumerate()
+        .filter(|(_, u)| u.unit.ends_with(".service") && u.time >= 1_000_000)
+        .map(|(index, u)| SlowService {
+            blame_row: index + 1,
+            duration_ms: u.time / 1000,
+        })
+        .collect();
+    Some(Timing {
+        total_ms: millis(total)?,
+        phases_ms,
+        slow_services,
+    })
+}
+
+impl Timing {
+    pub fn render(&self, mut out: impl Write) -> std::io::Result<()> {
+        writeln!(out, "Startup finished in {} ms", self.total_ms)?;
+        for name in ["firmware", "loader", "kernel", "initrd", "userspace"] {
+            if let Some(ms) = self.phases_ms.get(name) {
+                writeln!(out, "  {name:<10} {ms:>8} ms")?;
+            }
+        }
+        writeln!(
+            out,
+            "\nServices taking at least 1 s to activate ({})",
+            self.slow_services.len()
+        )?;
+        for service in &self.slow_services {
+            writeln!(
+                out,
+                "  blame row {:<5} {:>8} ms",
+                service.blame_row, service.duration_ms
+            )?;
+        }
+        writeln!(
+            out,
+            "Check systemd-analyze blame locally for names. Activations can overlap or occur after startup.\nUse systemd-analyze critical-chain to investigate delays."
+        )
+    }
+}

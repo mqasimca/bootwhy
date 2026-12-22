@@ -1,0 +1,13 @@
+#!/bin/sh
+set -eu
+echo PRIVATE_MARKER >&2
+case "$*" in
+  'time --no-pager')
+    echo 'Startup finished in 250ms (kernel) + 1min 2.100s (userspace) = 1min 2.350s'
+    echo 'PRIVATE_MARKER.target reached'
+    ;;
+  'blame --no-pager --json=short')
+    echo '[{"unit":"mock.device","time":2000000},{"unit":"PRIVATE_MARKER.service","time":1000000},{"unit":"fast.service","time":999999}]'
+    ;;
+  *) exit 2 ;;
+esac

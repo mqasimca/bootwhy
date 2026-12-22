@@ -149,3 +149,92 @@ fn incompatible_flags() -> Result {
     }
     Ok(())
 }
+
+#[test]
+fn timing_filters_services_and_hides_names() -> Result {
+    let out = cli().args(["--timing", "--json"]).output()?;
+    assert!(out.status.success());
+    private(&out);
+    let v: Value = serde_json::from_slice(&out.stdout)?;
+    assert_eq!(v["total_ms"], 62350);
+    assert_eq!(v["phases_ms"]["userspace"], 62100);
+    assert_eq!(
+        v["slow_services"],
+        serde_json::json!([{"blame_row":2,"duration_ms":1000}])
+    );
+    let text = cli().arg("--timing").output()?;
+    private(&text);
+    assert!(String::from_utf8(text.stdout)?.contains("critical-chain"));
+    Ok(())
+}
+
+#[test]
+fn malformed_timing_is_rejected() {
+    for invalid in [
+        "",
+        "NaNs (kernel) = 1s",
+        "1s (unknown) = 1s",
+        "1s (kernel) = -1s",
+        "1s (kernel) = 1days",
+    ] {
+        let line = format!("Startup finished in {invalid}");
+        assert!(bootwhy::timing::parse(line.as_bytes(), b"[]").is_none());
+    }
+    assert!(bootwhy::timing::parse(b"Startup finished in 1s (kernel) = 1s", b"bad").is_none());
+}
+
+#[test]
+fn timing_is_current_only() -> Result {
+    for arg in ["--compare", "--previous", "memory"] {
+        assert_eq!(
+            cli().args(["--timing", arg]).output()?.status.code(),
+            Some(2)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn image_evidence_changes_wifi_advice() -> Result {
+    for (file, listed, expected) in [
+        ("Cargo.toml", true, "signature"),
+        ("README.md", false, "driver loaded"),
+    ] {
+        let out = pipe(
+            &["--initramfs", file, "--json"],
+            b"cfg80211: failed to load regulatory.db",
+        )?;
+        assert!(out.status.success());
+        private(&out);
+        let v: Value = serde_json::from_slice(&out.stdout)?;
+        assert_eq!(v["regulatory_db_listed"], listed);
+        assert!(
+            v["findings"][0]["next"]
+                .as_str()
+                .is_some_and(|s| s.contains(expected))
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn failed_image_inspection_never_claims_absence() -> Result {
+    for file in ["Cargo.lock", "PRIVATE_MARKER/missing"] {
+        let out = pipe(
+            &["--initramfs", file],
+            b"cfg80211: failed to load regulatory.db",
+        )?;
+        assert_eq!(out.status.code(), Some(1));
+        assert!(out.stdout.is_empty());
+        private(&out);
+    }
+    Ok(())
+}
+
+#[test]
+fn image_alone_does_not_imply_failure() -> Result {
+    let out = pipe(&["--initramfs", "README.md", "--json"], b"Startup complete")?;
+    let v: Value = serde_json::from_slice(&out.stdout)?;
+    assert_eq!(v["findings"], serde_json::json!([]));
+    Ok(())
+}

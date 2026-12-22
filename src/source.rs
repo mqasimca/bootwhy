@@ -63,3 +63,52 @@ pub fn read(path: Option<&Path>, previous: bool) -> Result<Scan> {
     }
     result.map_err(explain)
 }
+
+fn capture(mut command: Command, message: &'static str) -> Result<Vec<u8>> {
+    use std::io::Read;
+    const MAX: u64 = 16 * 1024 * 1024;
+    let mut child = command
+        .env("LC_ALL", "C")
+        .env("SYSTEMD_COLORS", "0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| message)?;
+    let mut data = Vec::new();
+    let output = child.stdout.take().ok_or(message)?;
+    if output.take(MAX + 1).read_to_end(&mut data).is_err() || data.len() as u64 > MAX {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(message);
+    }
+    if !child.wait().map_err(|_| message)?.success() || data.is_empty() {
+        return Err(message);
+    }
+    Ok(data)
+}
+
+pub fn timing() -> Result<bootwhy::timing::Timing> {
+    let analyze = |args: &[&str]| {
+        let mut cmd = Command::new("systemd-analyze");
+        cmd.args(args);
+        capture(
+            cmd,
+            "timing unavailable, check systemd-analyze time and blame --json=short",
+        )
+    };
+    let time = analyze(&["time", "--no-pager"])?;
+    let blame = analyze(&["blame", "--no-pager", "--json=short"])?;
+    bootwhy::timing::parse(&time, &blame).ok_or("unsupported systemd-analyze output")
+}
+
+pub fn regulatory_db(image: &Path) -> Result<bool> {
+    let path = image.canonicalize().map_err(|_| "cannot open initramfs")?;
+    if !path.is_file() {
+        return Err("expected a regular initramfs file");
+    }
+    let mut cmd = Command::new("lsinitcpio");
+    cmd.args(["--list", "--nocolor"]).arg(path);
+    let listing = capture(cmd, "cannot list image, check lsinitcpio and image format")?;
+    Ok(bootwhy::has_regulatory_db(&listing))
+}

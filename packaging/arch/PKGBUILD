@@ -1,12 +1,12 @@
 pkgname=bootwhy-git
-pkgver=0.5.0
+pkgver=1.0.0
 pkgrel=1
 pkgdesc='Explain Linux boot problems using kernel and systemd messages'
 arch=('x86_64')
 url='https://github.com/mqasimca/bootwhy'
 depends=('gcc-libs' 'glibc' 'systemd')
 optdepends=('mkinitcpio: inspect initramfs images')
-makedepends=('cargo' 'git')
+makedepends=('cargo' 'git' 'python')
 provides=("bootwhy=$pkgver")
 conflicts=('bootwhy')
 source=("bootwhy::git+$url.git#branch=main")
@@ -39,6 +39,8 @@ package() {
     local bin=target/release/bootwhy
     install -Dm755 "$bin" "$pkgdir/usr/bin/bootwhy"
     install -Dm644 README.md "$pkgdir/usr/share/doc/bootwhy/README.md"
+    python scripts/notices.py > "$pkgdir/usr/share/doc/bootwhy/THIRD-PARTY-NOTICES.txt"
+    install -Dm644 -t "$pkgdir/usr/share/doc/bootwhy/docs/" docs/*.png
     install -d "$pkgdir/usr/share/"{man/man1,bash-completion/completions,zsh/site-functions,fish/vendor_completions.d}
     "$bin" --man > "$pkgdir/usr/share/man/man1/bootwhy.1"
     "$bin" --completions bash > "$pkgdir/usr/share/bash-completion/completions/bootwhy"

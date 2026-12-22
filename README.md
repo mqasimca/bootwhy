@@ -1,15 +1,59 @@
-# bootwhy
+# Bootwhy
 
-Find common Linux boot problems in kernel and systemd messages. Each finding
-shows how many lines matched and suggests a check you can run locally.
+[![CI](https://github.com/mqasimca/bootwhy/actions/workflows/ci.yml/badge.svg)](https://github.com/mqasimca/bootwhy/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/mqasimca/bootwhy)](https://github.com/mqasimca/bootwhy/releases/latest)
 
-## Build and try it
+Find out where Linux startup time went and which failures deserve a closer
+look. Bootwhy reads kernel and systemd messages, groups related symptoms,
+and suggests the next check. Use the terminal dashboard for exploration,
+JSON for scripts, or offline HTML reports for sharing.
 
-Use stable Rust with edition 2024 support. Live scans require Linux, systemd
-and permission to read the relevant journal entries. Try a synthetic message
-without accessing the journal first.
+![Bootwhy timing dashboard showing a selected initrd phase and the systemd critical chain](docs/timeline.png)
+
+*Dashboard examples use synthetic messages and timings.*
+
+## Install on x86-64 Linux
+
+Download the archive and checksum from the [latest GitHub release](https://github.com/mqasimca/bootwhy/releases/latest).
+From an empty directory, run the following commands as your normal user.
 
 ```sh
+base=https://github.com/mqasimca/bootwhy/releases/latest/download
+curl -fLO "$base/bootwhy-linux-x86_64.tar.gz" &&
+  curl -fLO "$base/checksums.txt" &&
+  sha256sum -c checksums.txt &&
+  tar -xzf bootwhy-linux-x86_64.tar.gz &&
+  install -Dm755 bootwhy "$HOME/.local/bin/bootwhy"
+"$HOME/.local/bin/bootwhy" --version
+```
+
+Add `~/.local/bin` to your PATH if needed. The archive includes
+`man/bootwhy.1` and completions for five shells. Run
+`man -l man/bootwhy.1` to read the manual without installing it.
+
+The release targets glibc Linux. Live scans need journal access and
+systemd. Offline scans only need the binary and plain message lines.
+
+## Start here
+
+```sh
+bootwhy                 # prioritize findings for this boot
+bootwhy --tui           # explore the timing and hardware tabs
+bootwhy --compare       # check which symptoms changed since the last boot
+bootwhy --timing        # inspect startup phases and service activation
+bootwhy --html > findings.html
+```
+
+![A PCIe error followed by storage and mount failures in the findings dashboard](docs/findings.png)
+
+## Build from source
+
+Clone the repository and use current stable Rust. This example reads a
+synthetic message without accessing your journal.
+
+```sh
+git clone https://github.com/mqasimca/bootwhy.git
+cd bootwhy
 cargo build --release --locked
 printf '%s\n' 'cfg80211: failed to load regulatory.db' | target/release/bootwhy wifi --input -
 ```
@@ -105,7 +149,8 @@ bootwhy --timing --json
 ```
 
 This separate current-boot report requires `systemd-analyze time` and
-`systemd-analyze blame --json=short`. It shows the total and available phases
+`systemd-analyze blame`. Bootwhy uses plain output when the installed version
+rejects the JSON flag. It shows the total and available phases
 in milliseconds. Each service activation lasting at least one second is
 identified by its one-based row in the full blame output. Unit names can
 contain personal information, so they stay out of both report formats.
@@ -134,6 +179,7 @@ with `--record` adds a separate sample, even during the same boot. History
 shows the latest 30 samples in recording order. The change column compares
 total milliseconds with the preceding displayed sample.
 
+Recording uses a directory lock and hard links on a local filesystem.
 Files live in `$XDG_STATE_HOME/bootwhy` or `~/.local/state/bootwhy`.
 Each new `timing-N.json` file is owner-only and contains numeric durations
 and counts, with null for unavailable values. Older files remain until you
@@ -207,14 +253,30 @@ For Arch Linux and CachyOS, copy `packaging/arch/PKGBUILD` to an empty
 directory and run `makepkg` there. The development package builds from the
 latest main branch. Review the source before building.
 
-## Development
+## Development and verification
 
-The library owns the matching rules and comparison logic. The binary
-handles arguments, input sources and rendering. Integration tests use a
-simulated journal command and synthetic messages.
+The library streams input and evaluates rules from `src/rules.rs`.
+`src/source.rs` owns external commands. `src/history.rs` owns local storage.
+The CLI, TUI and HTML renderers consume the same typed findings.
+Integration tests use synthetic messages under `tests/fixtures` and
+stand-in commands under `tests/bin`.
+
+The 1.0 release candidate was exercised against the live journal and
+timing tools on CachyOS. Offline JSON and HTML scans also ran with Debian
+13 and Ubuntu 24.04 runtime libraries. Those isolated checks do not
+exercise a running systemd instance.
+
+To reproduce the scan benchmark, run `scripts/package.sh` and then
+`python3 scripts/benchmark.py`. It measures the median of ten runs after
+two warmups, including startup and JSON output. A local x86-64 Linux run
+took about 1.1 ms for 2,000 synthetic lines, 7.7 ms for 20,000 and 36.5 ms
+for 100,000. These measurements exclude journal collection and vary by host.
+
+Run the checks below with Rustfmt, Clippy and cargo-audit installed.
 
 ```sh
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
+cargo audit
 ```

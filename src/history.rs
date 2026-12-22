@@ -61,6 +61,9 @@ fn files() -> io::Result<Vec<(u32, PathBuf)>> {
 pub fn record(t: &Timing) -> io::Result<()> {
     let dir = directory()?;
     DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
+    // Serialize writers across processes, including numbering and publication.
+    let directory = fs::File::open(&dir)?;
+    directory.lock()?;
     let number = files()?
         .last()
         .map_or(0, |p| p.0)
@@ -82,13 +85,23 @@ pub fn record(t: &Timing) -> io::Result<()> {
             .map(|a| a.duration_ms),
     };
     let bytes = serde_json::to_vec(&sample)?;
+    // Interrupted temporary files do not match the reader's naming pattern.
+    let pending = dir.join(format!(".pending-{}-{number}", std::process::id()));
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(dir.join(format!("timing-{number}.json")))?;
-    file.write_all(&bytes)?;
-    file.sync_all()
+        .open(&pending)?;
+    let mut publish = || -> io::Result<()> {
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        fs::hard_link(&pending, dir.join(format!("timing-{number}.json")))
+    };
+    let result = publish();
+    let cleanup = fs::remove_file(&pending);
+    result?;
+    cleanup?;
+    directory.sync_all()
 }
 
 pub fn load() -> io::Result<Vec<Sample>> {
@@ -112,16 +125,11 @@ pub fn load() -> io::Result<Vec<Sample>> {
 
 pub fn render(samples: &[Sample], mut out: impl Write) -> io::Result<()> {
     writeln!(out, "Recorded samples (oldest first) | milliseconds")?;
-    let peak = samples
-        .iter()
-        .map(|s| s.total_ms)
-        .max()
-        .unwrap_or_default()
-        .max(1);
+    let peak = samples.iter().map(|s| s.total_ms).max().unwrap_or_default();
     let trend: String = samples
         .iter()
         .map(|s| {
-            let i = (u128::from(s.total_ms) * 7 / u128::from(peak)) as usize;
+            let i = (u128::from(s.total_ms) * 7 / u128::from(peak.max(1))) as usize;
             ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'][i]
         })
         .collect();

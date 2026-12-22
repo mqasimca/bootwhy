@@ -94,11 +94,12 @@ pub fn timing() -> Result<bootwhy::timing::Timing> {
         cmd.args(args);
         capture(
             cmd,
-            "timing unavailable, check systemd-analyze time and blame --json=short",
+            "timing unavailable, check systemd-analyze time and blame",
         )
     };
     let time = analyze(&["time", "--no-pager"])?;
-    let blame = analyze(&["blame", "--no-pager", "--json=short"])?;
+    let blame = analyze(&["blame", "--no-pager", "--json=short"])
+        .or_else(|_| analyze(&["blame", "--no-pager"]))?;
     let mut timing =
         bootwhy::timing::parse(&time, &blame).ok_or("unsupported systemd-analyze output")?;
     timing.critical_chain = analyze(&["critical-chain", "--no-pager"])

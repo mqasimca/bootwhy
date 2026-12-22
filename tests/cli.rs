@@ -473,3 +473,93 @@ fn offline_html_is_private() -> Result {
     );
     Ok(())
 }
+
+#[test]
+fn plain_systemd_blame_preserves_row_numbers() -> Result {
+    let out = cli()
+        .env("TEST_PLAIN_BLAME", "1")
+        .args(["--timing", "--json"])
+        .output()?;
+    assert!(out.status.success());
+    private(&out);
+    let v: Value = serde_json::from_slice(&out.stdout)?;
+    assert_eq!(
+        v["slow_services"],
+        serde_json::json!([
+        {"blame_row":2,"duration_ms":3250},{"blame_row":4,"duration_ms":1850},{"blame_row":5,"duration_ms":1025}])
+    );
+    Ok(())
+}
+
+#[test]
+fn fixture_tours() -> Result {
+    for (file, expected, links) in [
+        (
+            "storage",
+            vec![
+                "pcie_fatal",
+                "mount_failed",
+                "nvme_init",
+                "dependency_failed",
+            ],
+            3,
+        ),
+        ("crash", vec!["kernel_panic", "kernel_oops", "lockup"], 2),
+        ("recovery", vec!["firmware_load"], 0),
+    ] {
+        let out = cli()
+            .args(["--input", &format!("tests/fixtures/{file}.txt"), "--json"])
+            .output()?;
+        assert!(out.status.success());
+        let v: Value = serde_json::from_slice(&out.stdout)?;
+        let rows = v["findings"].as_array().ok_or("missing findings")?;
+        assert_eq!(
+            rows.iter()
+                .filter_map(|f| f["id"].as_str())
+                .collect::<Vec<_>>(),
+            expected
+        );
+        assert_eq!(
+            rows.iter()
+                .filter_map(|f| f["correlations"].as_array())
+                .map(Vec::len)
+                .sum::<usize>(),
+            links
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn simultaneous_records_preserve_all_samples() -> Result {
+    use std::fs;
+    let root = std::env::temp_dir().join(format!(
+        "bootwhy-writers-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos()
+    ));
+    fs::create_dir(&root)?;
+    let mut writers = Vec::new();
+    for _ in 0..8 {
+        writers.push(
+            cli()
+                .env("XDG_STATE_HOME", &root)
+                .args(["--timing", "--record"])
+                .stdout(Stdio::null())
+                .spawn()?,
+        );
+    }
+    for mut writer in writers {
+        assert!(writer.wait()?.success());
+    }
+    fs::write(root.join("bootwhy/.pending-interrupted"), "{")?;
+    let out = cli()
+        .env("XDG_STATE_HOME", &root)
+        .args(["--history", "--json"])
+        .output()?;
+    fs::remove_dir_all(root)?;
+    assert_eq!(serde_json::from_slice::<Vec<Value>>(&out.stdout)?.len(), 8);
+    Ok(())
+}

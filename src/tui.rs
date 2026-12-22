@@ -4,6 +4,7 @@ use ratatui::{
     crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
     layout::{Constraint, Layout},
     style::{Color, Stylize},
+    text::Line,
     widgets::{Block, Paragraph, Tabs, Wrap},
 };
 use std::io::{self, IsTerminal, Write};
@@ -27,7 +28,7 @@ fn timeline(t: &Timing, selected: usize) -> String {
         if i == active {
             let share = ms as f64 * 100.0 / t.total_ms.max(1) as f64;
             detail = format!(
-                "\n[ ] select phase    {name}   {offset}–{end} ms   {share:.1}% of startup\n"
+                "\n[ ] select phase    {name} | {offset}–{end} ms | {share:.1}% of startup\n"
             );
         }
         offset = end;
@@ -114,7 +115,27 @@ fn browse(terminal: &mut ratatui::DefaultTerminal) -> io::Result<()> {
             } else {
                 content.as_str()
             };
-            let text = Paragraph::new(body_text).wrap(Wrap { trim: false });
+            let rows: Vec<_> = body_text
+                .lines()
+                .map(|line| {
+                    let row = Line::from(line);
+                    if line.starts_with("[critical]") {
+                        row.light_red().bold()
+                    } else if line.starts_with("[high]") || line.starts_with("[warning]") {
+                        row.yellow()
+                    } else if line.starts_with('▶')
+                        || line.starts_with("Bootwhy |")
+                        || line.starts_with("Startup finished")
+                    {
+                        row.cyan().bold()
+                    } else if line.starts_with("  Possible link") || line.starts_with("[ ]") {
+                        row.light_blue()
+                    } else {
+                        row
+                    }
+                })
+                .collect();
+            let text = Paragraph::new(rows).wrap(Wrap { trim: false });
             if inner.width > 0 {
                 let max = text
                     .line_count(inner.width)

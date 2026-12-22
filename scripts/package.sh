@@ -13,7 +13,9 @@ dest=target/dist
 mkdir -p "$dest"
 stage=$(mktemp -d)
 trap 'rm -r -- "$stage"' EXIT
-mkdir "$stage/man" "$stage/completions"
+mkdir "$stage/man" "$stage/completions" "$stage/docs"
+python3 scripts/notices.py > "$stage/THIRD-PARTY-NOTICES.txt"
+install -m644 docs/*.png "$stage/docs/"
 install -m755 "$binary" "$stage/bootwhy"
 install -m644 README.md "$stage/"
 "$binary" --man > "$stage/man/bootwhy.1"
@@ -29,7 +31,7 @@ done
 bash -n "$stage/completions/bootwhy.bash"
 test -s "$stage/man/bootwhy.1"
 "$stage/bootwhy" --version
-tar --sort=name --numeric-owner --owner=0 --group=0 --mtime=@0 -czf "$dest/bootwhy-linux-x86_64.tar.gz" -C "$stage" bootwhy README.md man completions
+tar --sort=name --numeric-owner --owner=0 --group=0 --mtime=@0 -czf "$dest/bootwhy-linux-x86_64.tar.gz" -C "$stage" bootwhy README.md man completions docs THIRD-PARTY-NOTICES.txt
 cd "$dest"
 sha256sum bootwhy-linux-x86_64.tar.gz > checksums.txt
 sha256sum -c checksums.txt

@@ -30,6 +30,7 @@ fn millis(s: &str) -> Option<u64> {
             ("min", 60000.),
             ("ms", 1.),
             ("us", 0.001),
+            ("µs", 0.001),
             ("s", 1000.),
             ("h", 3600000.),
         ]
@@ -44,6 +45,30 @@ fn millis(s: &str) -> Option<u64> {
     (sum < u64::MAX as f64).then(|| sum.round() as u64)
 }
 
+// Older systemd versions have a plain two-column blame listing. Preserve
+// non-service rows so the reported positions match the local command.
+fn units(input: &[u8]) -> Option<Vec<Unit>> {
+    let text = std::str::from_utf8(input).ok()?.trim();
+    if text.starts_with('[') {
+        return serde_json::from_slice(input).ok();
+    }
+    if text.is_empty() {
+        return None;
+    }
+    text.lines()
+        .map(|line| {
+            let (duration, name) = line.trim().rsplit_once(char::is_whitespace)?;
+            if !name.contains('.') {
+                return None;
+            }
+            Some(Unit {
+                unit: name.to_owned(),
+                time: millis(duration)?.checked_mul(1000)?,
+            })
+        })
+        .collect()
+}
+
 pub fn parse(time: &[u8], blame: &[u8]) -> Option<Timing> {
     let line = std::str::from_utf8(time)
         .ok()?
@@ -53,11 +78,13 @@ pub fn parse(time: &[u8], blame: &[u8]) -> Option<Timing> {
     let (phases, total) = line.split_once(" = ")?;
     let mut phases_ms = std::collections::BTreeMap::new();
     for phase in phases.split(" + ") {
-        let (duration, label) = phase.trim_end_matches(')').split_once(" (")?;
+        let (duration, label) = phase.strip_suffix(')')?.split_once(" (")?;
         let known = PHASES.into_iter().find(|name| *name == label)?;
-        phases_ms.insert(known, millis(duration)?);
+        if phases_ms.insert(known, millis(duration)?).is_some() {
+            return None;
+        }
     }
-    let units: Vec<Unit> = serde_json::from_slice(blame).ok()?;
+    let units = units(blame)?;
     let slow_services = units
         .into_iter()
         .enumerate()

@@ -7,7 +7,11 @@ case "$*" in
     echo 'PRIVATE_MARKER.target reached'
     ;;
   'blame --no-pager --json=short')
+    if [ "${TEST_PLAIN_BLAME:-}" = 1 ]; then exit 1; fi
     echo '[{"unit":"mock.device","time":2000000},{"unit":"PRIVATE_MARKER.service","time":1000000},{"unit":"fast.service","time":999999}]'
+    ;;
+  'blame --no-pager')
+    while IFS= read -r line; do echo "$line"; done < tests/fixtures/blame.txt
     ;;
   'critical-chain --no-pager')
     echo 'The time the unit took to start is printed after the "+" character.'

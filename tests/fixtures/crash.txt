@@ -1,0 +1,3 @@
+watchdog: BUG: soft lockup - CPU stuck
+Oops: synthetic fault
+Kernel panic - not syncing: Fatal exception

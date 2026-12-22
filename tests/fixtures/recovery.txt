@@ -1,0 +1,6 @@
+Direct firmware load for sample.bin failed with error -2
+Falling back to sysfs fallback for sample.bin
+Loaded sample.bin
+pcieport example: PCIe Bus Error: severity=Corrected
+PM: suspend entry (deep)
+PM: suspend exit

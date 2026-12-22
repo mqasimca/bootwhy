@@ -23,6 +23,17 @@ Wireless regulatory database load failed (matches 1) | high confidence in sympto
 
 Install for your user with `cargo install --path . --locked`.
 
+## Interactive dashboard
+
+Run `bootwhy --tui` in a terminal. Use Tab or the left and right arrows to
+switch between findings, startup timing, hardware and history. Scroll with
+the up and down arrows, press **r** to refresh, and **q** to quit.
+Opening a tab reads fresh data and never records a sample.
+
+`bootwhy --hardware --json` reports the CPU vendor and counts of PCI display
+and NVMe controllers. The inventory reads /proc/cpuinfo and Linux sysfs.
+Device names, addresses and serial numbers stay out of reports.
+
 ## Usage
 
 ```sh
@@ -82,7 +93,9 @@ can change as more services start.
 
 Activation times can overlap and include services started later. Bootwhy
 also runs `systemd-analyze critical-chain` and ranks explicitly timed
-activations by duration. Row numbers count units from the top, starting
+activations by duration in JSON. The text report draws the dependency
+chain with anonymized unit types. It shows the systemd critical path,
+which can omit parallel branches of the full dependency graph. Row numbers count units from the top, starting
 at one and excluding the legend. A unit can wait for dependencies without
 showing a long activation. Timing JSON includes `total_ms`, `phases_ms`,
 `slow_services` and `critical_chain` (null when unavailable).
@@ -104,6 +117,14 @@ Files live in `$XDG_STATE_HOME/bootwhy` or `~/.local/state/bootwhy`.
 Each new `timing-N.json` file is owner-only and contains numeric durations
 and counts, with null for unavailable values. Older files remain until you
 remove them. Boot IDs, dates, unit names and journal lines are omitted.
+
+### Check for a slower boot
+
+Run `bootwhy --regression` **before** recording the current boot. It compares
+the current total to the median of the latest 30 saved samples, requiring
+at least three. An increase of at least 10% and at least 1,000 ms flags a
+possible regression. Use `--json` for the boolean `regression` field.
+Repeated samples of one boot count separately.
 
 ## Wireless firmware evidence
 
@@ -135,6 +156,21 @@ appear when a symptom matched only in the previous boot.
 
 Exit codes are 0 for a completed scan including findings, 1 for a runtime
 error such as empty input, and 2 for invalid arguments.
+
+## Packaging
+
+Generate a manual with `bootwhy --man > bootwhy.1` and shell completions
+with `bootwhy --completions zsh > _bootwhy`. Bash, Fish, Elvish and
+PowerShell are also supported.
+
+On Linux x86-64, `scripts/package.sh` creates a tarball and SHA-256 checksum
+file in `target/dist`. GitHub Actions tests pushes to main and pull requests.
+Publishing a GitHub release with a matching version tag builds the archive
+and attaches the files to the release.
+
+For Arch Linux and CachyOS, copy `packaging/arch/PKGBUILD` to an empty
+directory and run `makepkg` there. The development package builds from the
+latest main branch. Review the source before building.
 
 ## Development
 

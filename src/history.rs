@@ -137,3 +137,80 @@ pub fn render(samples: &[Sample], mut out: impl Write) -> io::Result<()> {
     }
     Ok(())
 }
+
+#[derive(Serialize)]
+pub struct Comparison {
+    pub samples: usize,
+    pub median_ms: u64,
+    pub current_ms: u64,
+    pub change_ms: i128,
+    pub regression: bool,
+}
+
+pub fn compare(samples: &[Sample], current_ms: u64) -> Option<Comparison> {
+    if samples.len() < 3 {
+        return None;
+    }
+    let mut values: Vec<_> = samples.iter().map(|s| s.total_ms).collect();
+    values.sort_unstable();
+    let n = values.len();
+    let median_ms = values[(n - 1) / 2].midpoint(values[n / 2]);
+    let change_ms = i128::from(current_ms) - i128::from(median_ms);
+    Some(Comparison {
+        samples: n,
+        median_ms,
+        current_ms,
+        change_ms,
+        regression: change_ms >= 1000 && change_ms * 10 >= i128::from(median_ms),
+    })
+}
+
+impl Comparison {
+    pub fn render(&self, mut out: impl Write) -> io::Result<()> {
+        writeln!(
+            out,
+            "{} | {:+} ms vs median of {} samples",
+            if self.regression {
+                "Possible startup regression"
+            } else {
+                "Below regression threshold"
+            },
+            self.change_ms,
+            self.samples
+        )?;
+        writeln!(
+            out,
+            "Current {} ms   Median {} ms",
+            self.current_ms, self.median_ms
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn sample(total_ms: u64) -> Sample {
+        Sample {
+            total_ms,
+            firmware_ms: None,
+            kernel_ms: None,
+            initrd_ms: None,
+            userspace_ms: None,
+            loader_ms: None,
+            slow_services: 0,
+            longest_chain_activation_ms: None,
+        }
+    }
+
+    #[test]
+    fn median_and_thresholds() {
+        assert!(compare(&[sample(2), sample(3)], 10000).is_none());
+        let slow = [20000, 19000, 60000, 20000].map(sample);
+        assert!(compare(&slow, 22000).is_some_and(|c| c.median_ms == 20000 && c.regression));
+        assert!(compare(&slow, 21999).is_some_and(|c| !c.regression));
+        let fast = [4000, 5000, 6000].map(sample);
+        assert!(compare(&fast, 5999).is_some_and(|c| !c.regression));
+        assert!(compare(&fast, 6000).is_some_and(|c| c.regression));
+        assert!(compare(&fast, 1000).is_some_and(|c| c.change_ms == -4000 && !c.regression));
+    }
+}

@@ -355,3 +355,43 @@ fn local_history_is_opt_in_and_private() -> Result {
     fs::remove_dir_all(root)?;
     Ok(())
 }
+
+#[test]
+fn manual_and_completions() -> Result {
+    let manual = cli().arg("--man").output()?;
+    assert!(manual.status.success());
+    assert!(String::from_utf8(manual.stdout)?.contains("regression"));
+    for name in ["zsh", "bash", "elvish", "fish", "powershell"] {
+        let output = cli().args(["--completions", name]).output()?;
+        assert!(output.status.success());
+        assert!(String::from_utf8(output.stdout)?.contains("bootwhy"));
+    }
+    Ok(())
+}
+
+#[test]
+fn tree_preserves_types_without_names() -> Result {
+    let out = cli().args(["--timing", "--json"]).output()?;
+    private(&out);
+    let v: Value = serde_json::from_slice(&out.stdout)?;
+    let rows = &v["critical_chain"]["tree"];
+    assert_eq!(rows[0]["kind"], "target");
+    assert_eq!(rows[1]["kind"], "service");
+    assert_eq!(rows[2]["duration_ms"], 61500);
+    Ok(())
+}
+
+#[test]
+fn interactive_mode_requires_a_terminal() -> Result {
+    let out = cli().arg("--tui").output()?;
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty());
+    for args in [
+        ["--hardware", "--timing"],
+        ["--regression", "--record"],
+        ["--tui", "--json"],
+    ] {
+        assert_eq!(cli().args(args).output()?.status.code(), Some(2));
+    }
+    Ok(())
+}

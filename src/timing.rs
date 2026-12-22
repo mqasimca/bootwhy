@@ -112,8 +112,16 @@ impl Timing {
                 if chain.activations.is_empty() {
                     writeln!(out, "  No explicit activation durations reported.")?;
                 }
-                for a in &chain.activations {
-                    writeln!(out, "  chain row {:<5} {:>8} ms", a.row, a.duration_ms)?;
+                for (index, node) in chain.tree.iter().enumerate() {
+                    let branch = if node.depth == 0 {
+                        String::new()
+                    } else {
+                        format!("{}└─ ", "  ".repeat((node.depth - 1).min(40)))
+                    };
+                    let duration = node
+                        .duration_ms
+                        .map_or_else(String::new, |ms| format!(" +{ms} ms"));
+                    writeln!(out, "  {:>2}  {branch}{}{duration}", index + 1, node.kind)?;
                 }
                 writeln!(
                     out,
@@ -127,6 +135,7 @@ impl Timing {
 #[derive(Serialize, Debug)]
 pub struct Chain {
     pub units: usize,
+    pub tree: Vec<Node>,
     pub activations: Vec<Activation>,
 }
 
@@ -136,25 +145,68 @@ pub struct Activation {
     pub duration_ms: u64,
 }
 
+#[derive(Serialize, Debug)]
+pub struct Node {
+    pub depth: usize,
+    pub kind: &'static str,
+    pub duration_ms: Option<u64>,
+}
+
 pub fn critical_chain(raw: &[u8]) -> Option<Chain> {
     let text = std::str::from_utf8(raw).ok()?;
-    let mut units = 0;
+    let mut tree = Vec::new();
     let mut activations = Vec::new();
     for line in text.lines() {
         let Some(name) = line.split_whitespace().next() else {
             continue;
         };
-        if !name.contains('.') || name.ends_with('.') {
+        let Some((_, suffix)) = name.rsplit_once('.') else {
             continue;
-        }
-        units += 1;
-        if let Some((_, elapsed)) = line.rsplit_once(" +") {
+        };
+        let Some(kind) = [
+            "target",
+            "service",
+            "mount",
+            "device",
+            "socket",
+            "timer",
+            "slice",
+            "scope",
+            "path",
+            "swap",
+            "automount",
+        ]
+        .into_iter()
+        .find(|v| *v == suffix) else {
+            continue;
+        };
+        let depth = if tree.is_empty() {
+            0
+        } else {
+            line.find(['`', '├', '└'])
+                .map_or(1, |index| line[..index].chars().count() / 2 + 1)
+        };
+        let duration_ms = if let Some((_, elapsed)) = line.rsplit_once(" +") {
+            let duration_ms = millis(elapsed)?;
             activations.push(Activation {
-                row: units,
-                duration_ms: millis(elapsed)?,
+                row: tree.len() + 1,
+                duration_ms,
             });
-        }
+            Some(duration_ms)
+        } else {
+            None
+        };
+        tree.push(Node {
+            depth,
+            kind,
+            duration_ms,
+        });
     }
+    let units = tree.len();
     activations.sort_by_key(|a| std::cmp::Reverse(a.duration_ms));
-    (units > 0).then_some(Chain { units, activations })
+    (units > 0).then_some(Chain {
+        units,
+        activations,
+        tree,
+    })
 }

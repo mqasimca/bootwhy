@@ -1,0 +1,20 @@
+pkgbase = bootwhy-git
+	pkgdesc = Explain Linux boot problems using kernel and systemd messages
+	pkgver = 0.4.0
+	pkgrel = 1
+	url = https://github.com/mqasimca/bootwhy
+	arch = x86_64
+	makedepends = cargo
+	makedepends = git
+	depends = gcc-libs
+	depends = glibc
+	depends = systemd
+	optdepends = mkinitcpio: inspect initramfs images
+	provides = bootwhy=0.4.0
+	conflicts = bootwhy
+	options = !lto
+	options = !debug
+	source = bootwhy::git+https://github.com/mqasimca/bootwhy.git#branch=main
+	sha256sums = SKIP
+
+pkgname = bootwhy-git

@@ -1,7 +1,9 @@
+mod hardware;
 mod history;
 mod source;
+mod tui;
 use bootwhy::{Finding, Topic};
-use clap::Parser;
+use clap::{CommandFactory, Parser};
 use serde::Serialize;
 use std::{
     io::{self, Write},
@@ -39,6 +41,21 @@ struct Cli {
     /// Check a supplied image for regulatory.db using lsinitcpio
     #[arg(long, value_name = "IMAGE")]
     initramfs: Option<PathBuf>,
+    /// Browse diagnostics interactively
+    #[arg(long, exclusive = true)]
+    tui: bool,
+    /// Print the manual in roff format
+    #[arg(long, exclusive = true)]
+    man: bool,
+    /// Print shell completions
+    #[arg(long, exclusive = true, value_enum)]
+    completions: Option<clap_complete::Shell>,
+    /// Summarize local CPU and PCI hardware
+    #[arg(long, conflicts_with_all=["timing","topic","previous","compare","input","initramfs","history","record","regression"])]
+    hardware: bool,
+    /// Check current startup against at least three saved samples
+    #[arg(long, conflicts_with_all=["timing","topic","previous","compare","input","initramfs","history","record"])]
+    regression: bool,
     /// Emit JSON
     #[arg(long)]
     json: bool,
@@ -104,6 +121,38 @@ fn render(report: &Report, json: bool, mut out: impl Write) -> io::Result<()> {
 }
 
 fn run(cli: Cli) -> Result<(), &'static str> {
+    if cli.man {
+        return written(clap_mangen::Man::new(Cli::command()).render(&mut io::stdout().lock()));
+    }
+    if let Some(shell) = cli.completions {
+        let mut data = Vec::new();
+        clap_complete::generate(shell, &mut Cli::command(), "bootwhy", &mut data);
+        return written(io::stdout().lock().write_all(&data));
+    }
+    if cli.tui {
+        return tui::run();
+    }
+    if cli.hardware {
+        let h = hardware::local()?;
+        let out = io::stdout().lock();
+        return written(if cli.json {
+            json(&h, out)
+        } else {
+            h.render(out)
+        });
+    }
+    if cli.regression {
+        let samples = history::load()
+            .map_err(|_| "cannot read history, use --timing --record after each boot")?;
+        let comparison = history::compare(&samples, source::timing()?.total_ms)
+            .ok_or("need at least three recorded samples")?;
+        let out = io::stdout().lock();
+        return written(if cli.json {
+            json(&comparison, out)
+        } else {
+            comparison.render(out)
+        });
+    }
     if cli.history {
         let samples = history::load().map_err(
             |_| "no readable timing history, check saved files or use --timing --record",

@@ -238,3 +238,120 @@ fn image_alone_does_not_imply_failure() -> Result {
     assert_eq!(v["findings"], serde_json::json!([]));
     Ok(())
 }
+
+#[test]
+fn chain_ranks_durations_and_excludes_legend() -> Result {
+    let out = cli().args(["--timing", "--json"]).output()?;
+    private(&out);
+    let v: Value = serde_json::from_slice(&out.stdout)?;
+    let chain = &v["critical_chain"];
+    assert_eq!(chain["units"], 3);
+    assert_eq!(
+        chain["activations"],
+        serde_json::json!([
+        {"row":3,"duration_ms":61500},{"row":2,"duration_ms":2000}])
+    );
+    Ok(())
+}
+
+#[test]
+fn chain_handles_missing_and_invalid_measurements() {
+    use bootwhy::timing::critical_chain;
+    assert!(critical_chain(b"").is_none());
+    assert!(critical_chain(b"mock.service +bad").is_none());
+    assert!(critical_chain(b"example.target @10s").is_some_and(|c| c.activations.is_empty()));
+}
+
+#[test]
+fn initcall_threshold_and_coverage() -> Result {
+    let out = pipe(&["kernel","--json"],b"initcall PRIVATE_MARKER returned 0 after 99999 usecs\ninitcall test returned 0 after  100000 usecs\ninitcall other returned 0 after bad usecs")?;
+    private(&out);
+    let v: Value = serde_json::from_slice(&out.stdout)?;
+    assert_eq!(v["initcall_timings"], 2);
+    assert_eq!(v["findings"][0]["matches"], 1);
+    assert_eq!(v["findings"][0]["confidence"], "high");
+    Ok(())
+}
+
+#[test]
+fn driver_and_power_events_are_scoped() -> Result {
+    for (topic, msg, id) in [
+        (
+            Topic::Drivers,
+            "driver: probe failed with error -110",
+            "probe_timeout",
+        ),
+        (Topic::Gpu, "NVRM: Xid (PCI:mock): 43", "nvidia_xid"),
+        (
+            Topic::Gpu,
+            "NVRM: GPU: RmInitAdapter failed!",
+            "nvidia_init",
+        ),
+        (
+            Topic::Gpu,
+            "amdgpu: Fatal error during GPU init",
+            "amd_init",
+        ),
+        (
+            Topic::Gpu,
+            "amdgpu: ring gfx timeout, signaled seq=1",
+            "amd_timeout",
+        ),
+        (
+            Topic::Sleep,
+            "PM: Some devices failed to suspend, or early wake event detected",
+            "suspend_failed",
+        ),
+        (
+            Topic::Sleep,
+            "PM: failed to resume async: error -5",
+            "resume_failed",
+        ),
+    ] {
+        let s = scan(msg.as_bytes())?;
+        assert_eq!(s.findings(Some(topic), None)[0].id, id);
+        assert!(s.findings(Some(Topic::Memory), None).is_empty());
+    }
+    let clean = scan(
+        &b"PM: suspend entry\nPM: suspend exit\namdgpu: ring gfx ready\nNVRM: loading driver"[..],
+    )?;
+    assert!(clean.findings(None, None).is_empty());
+    Ok(())
+}
+
+#[test]
+fn local_history_is_opt_in_and_private() -> Result {
+    use std::{fs, os::unix::fs::PermissionsExt};
+    let root = std::env::temp_dir().join(format!(
+        "bootwhy-test-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos()
+    ));
+    fs::create_dir(&root)?;
+    let run = |args: &[&str]| cli().env("XDG_STATE_HOME", &root).args(args).output();
+    let dir = root.join("bootwhy");
+    assert!(run(&["--timing"])?.status.success());
+    assert_eq!(run(&["--history"])?.status.code(), Some(1));
+    assert!(!dir.exists());
+    assert_eq!(run(&["--record"])?.status.code(), Some(2));
+    for _ in 0..2 {
+        assert!(run(&["--timing", "--record"])?.status.success());
+    }
+    let first = dir.join("timing-1.json");
+    assert_eq!(fs::metadata(&first)?.permissions().mode() & 0o077, 0);
+    assert!(!fs::read_to_string(&first)?.contains("PRIVATE_MARKER"));
+    let history = run(&["--history", "--json"])?;
+    private(&history);
+    let samples: Vec<Value> = serde_json::from_slice(&history.stdout)?;
+    assert_eq!(samples.len(), 2);
+    assert_eq!(samples[0]["longest_chain_activation_ms"], 61500);
+    assert!(String::from_utf8(run(&["--history"])?.stdout)?.contains("+0"));
+    fs::write(&first, "PRIVATE_MARKER")?;
+    let bad = run(&["--history"])?;
+    private(&bad);
+    assert_eq!(bad.status.code(), Some(1));
+    fs::remove_dir_all(root)?;
+    Ok(())
+}

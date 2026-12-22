@@ -17,7 +17,7 @@ printf '%s\n' 'cfg80211: failed to load regulatory.db' | target/release/bootwhy 
 ```text
 Bootwhy | input | 1 nonempty line
 
-Wireless regulatory database load failed (matches 1)
+Wireless regulatory database load failed (matches 1) | high confidence in symptom
   Check wireless-regdb and iw reg get. If the driver loads early, check for regulatory.db in the initramfs.
 ```
 
@@ -41,6 +41,19 @@ journalctl -k -b -o cat --no-pager | bootwhy memory --input -
 | services | Failed unit start, dependency or mount |
 | storage | Failed mount or block I/O error |
 | memory | Kernel out-of-memory kill |
+| kernel | Initialization calls taking at least 100 ms |
+| drivers | Slow initialization calls, driver probe timeouts and GPU events |
+| gpu | NVIDIA Xid and adapter failures, AMD GPU initialization failures and ring timeouts |
+| sleep | Suspend interruptions and device resume errors |
+
+Run `bootwhy drivers` to check how many kernel initialization timings are
+available. Zero means no usable initcall timings were found. The kernel
+must have logged these details for the duration check to work.
+
+Confidence describes the message match. High means a direct event or
+measured threshold. Medium flags patterns with more ambiguity, including
+early wake events and probe timeouts. These labels are rule-based.
+They do not estimate the probability of a root cause.
 
 Live scans read kernel and PID 1 messages for the entire selected boot,
 including events after startup. Check `journalctl --list-boots` for retained
@@ -67,9 +80,30 @@ contain personal information, so they stay out of both report formats.
 Run `systemd-analyze blame --no-pager` locally to look up the rows. Order
 can change as more services start.
 
-Activation times can overlap and include services started later. Check
-`systemd-analyze critical-chain` before attributing a startup delay to a
-service. Timing JSON contains `total_ms`, `phases_ms` and `slow_services`.
+Activation times can overlap and include services started later. Bootwhy
+also runs `systemd-analyze critical-chain` and ranks explicitly timed
+activations by duration. Row numbers count units from the top, starting
+at one and excluding the legend. A unit can wait for dependencies without
+showing a long activation. Timing JSON includes `total_ms`, `phases_ms`,
+`slow_services` and `critical_chain` (null when unavailable).
+
+## Local timing history
+
+```sh
+bootwhy --timing --record
+bootwhy --history
+bootwhy --history --json
+```
+
+Record once after each boot to compare startup performance. Each invocation
+with `--record` adds a separate sample, even during the same boot. History
+shows the latest 30 samples in recording order. The change column compares
+total milliseconds with the preceding displayed sample.
+
+Files live in `$XDG_STATE_HOME/bootwhy` or `~/.local/state/bootwhy`.
+Each new `timing-N.json` file is owner-only and contains numeric durations
+and counts, with null for unavailable values. Older files remain until you
+remove them. Boot IDs, dates, unit names and journal lines are omitted.
 
 ## Wireless firmware evidence
 
@@ -90,12 +124,12 @@ to 16 MiB.
 ## Privacy and automation
 
 Bootwhy reads messages locally, keeps aggregate results, and writes no logs.
-It makes no network requests or system changes. Reports contain fixed
-descriptions, categories and counts. Treat exported journals as sensitive.
+Only `--record` saves timing samples. Bootwhy makes no network requests
+and leaves system settings untouched. Treat exported journals as sensitive.
 Use synthetic messages in bug reports.
 
 JSON includes the source, optional topic, nonempty line totals and findings.
-Each finding has an ID, summary, suggested next check, match count and a
+Each finding has an ID, confidence, summary, suggested next check, match count and a
 previous count (null outside comparison mode). A zero current count can
 appear when a symptom matched only in the previous boot.
 

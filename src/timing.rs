@@ -3,6 +3,7 @@ use std::io::Write;
 
 #[derive(Serialize)]
 pub struct Timing {
+    pub critical_chain: Option<Chain>,
     pub total_ms: u64,
     pub phases_ms: std::collections::BTreeMap<&'static str, u64>,
     pub slow_services: Vec<SlowService>,
@@ -69,6 +70,7 @@ pub fn parse(time: &[u8], blame: &[u8]) -> Option<Timing> {
         })
         .collect();
     Some(Timing {
+        critical_chain: None,
         total_ms: millis(total)?,
         phases_ms,
         slow_services,
@@ -97,7 +99,62 @@ impl Timing {
         }
         writeln!(
             out,
-            "Check systemd-analyze blame locally for names. Activations can overlap or occur after startup.\nUse systemd-analyze critical-chain to investigate delays."
-        )
+            "Check systemd-analyze blame locally for names. Activations can overlap or occur after startup."
+        )?;
+        match &self.critical_chain {
+            None => writeln!(out, "\ncritical-chain unavailable"),
+            Some(chain) => {
+                writeln!(
+                    out,
+                    "\ncritical-chain | {} units (rows exclude legend)",
+                    chain.units
+                )?;
+                if chain.activations.is_empty() {
+                    writeln!(out, "  No explicit activation durations reported.")?;
+                }
+                for a in &chain.activations {
+                    writeln!(out, "  chain row {:<5} {:>8} ms", a.row, a.duration_ms)?;
+                }
+                writeln!(
+                    out,
+                    "Inspect systemd-analyze critical-chain for unit names. Durations exclude time waiting for dependencies."
+                )
+            }
+        }
     }
+}
+
+#[derive(Serialize, Debug)]
+pub struct Chain {
+    pub units: usize,
+    pub activations: Vec<Activation>,
+}
+
+#[derive(Serialize, Debug)]
+pub struct Activation {
+    pub row: usize,
+    pub duration_ms: u64,
+}
+
+pub fn critical_chain(raw: &[u8]) -> Option<Chain> {
+    let text = std::str::from_utf8(raw).ok()?;
+    let mut units = 0;
+    let mut activations = Vec::new();
+    for line in text.lines() {
+        let Some(name) = line.split_whitespace().next() else {
+            continue;
+        };
+        if !name.contains('.') || name.ends_with('.') {
+            continue;
+        }
+        units += 1;
+        if let Some((_, elapsed)) = line.rsplit_once(" +") {
+            activations.push(Activation {
+                row: units,
+                duration_ms: millis(elapsed)?,
+            });
+        }
+    }
+    activations.sort_by_key(|a| std::cmp::Reverse(a.duration_ms));
+    (units > 0).then_some(Chain { units, activations })
 }

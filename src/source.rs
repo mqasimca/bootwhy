@@ -99,7 +99,12 @@ pub fn timing() -> Result<bootwhy::timing::Timing> {
     };
     let time = analyze(&["time", "--no-pager"])?;
     let blame = analyze(&["blame", "--no-pager", "--json=short"])?;
-    bootwhy::timing::parse(&time, &blame).ok_or("unsupported systemd-analyze output")
+    let mut timing =
+        bootwhy::timing::parse(&time, &blame).ok_or("unsupported systemd-analyze output")?;
+    timing.critical_chain = analyze(&["critical-chain", "--no-pager"])
+        .ok()
+        .and_then(|raw| bootwhy::timing::critical_chain(&raw));
+    Ok(timing)
 }
 
 pub fn regulatory_db(image: &Path) -> Result<bool> {

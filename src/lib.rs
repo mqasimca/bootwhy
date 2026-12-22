@@ -10,6 +10,10 @@ pub enum Topic {
     Services,
     Storage,
     Memory,
+    Kernel,
+    Drivers,
+    Gpu,
+    Sleep,
 }
 
 struct Rule {
@@ -18,6 +22,14 @@ struct Rule {
     summary: &'static str,
     next: &'static str,
     matches: fn(&str) -> bool,
+}
+
+fn init_time(line: &str) -> Option<u64> {
+    let (call, elapsed) = line.split_once(" after ")?;
+    if !call.starts_with("initcall ") || !call.contains(" returned ") {
+        return None;
+    }
+    elapsed.strip_suffix(" usecs")?.trim().parse().ok()
 }
 
 use Topic::*;
@@ -78,17 +90,94 @@ const RULES: &[Rule] = &[
         next: "Check the affected cgroup's memory limit and system memory and swap usage.",
         matches: |s| s.contains("out of memory: killed process "),
     },
+    Rule {
+        id: "slow_initcall",
+        topics: &[Kernel, Drivers],
+        summary: "Kernel initialization call took at least 100 ms",
+        next: "Review initcall timings in the kernel journal. Check the function and driver before attributing a delay.",
+        matches: |s| init_time(s).is_some_and(|us| us >= 100_000),
+    },
+    Rule {
+        id: "probe_timeout",
+        topics: &[Drivers],
+        summary: "Driver probe timed out",
+        next: "Check device power, firmware requests and subsequent probe attempts in the kernel journal.",
+        matches: |s| {
+            s.contains("deferred probe timeout")
+                || (s.contains("probe") && s.contains("failed with error -110"))
+        },
+    },
+    Rule {
+        id: "nvidia_xid",
+        topics: &[Gpu, Drivers],
+        summary: "NVIDIA driver reported an Xid event",
+        next: "Check the Xid number and nearby PCIe or driver messages in the kernel journal.",
+        matches: |s| s.contains("nvrm: xid ") || s.contains("nvrm: xid:"),
+    },
+    Rule {
+        id: "nvidia_init",
+        topics: &[Gpu, Drivers],
+        summary: "NVIDIA adapter initialization failed",
+        next: "Check matching kernel and NVIDIA module versions and earlier firmware errors.",
+        matches: |s| {
+            s.contains("nvrm:")
+                && (s.contains("rminitadapter failed") || s.contains("rm_init_adapter failed"))
+        },
+    },
+    Rule {
+        id: "amd_init",
+        topics: &[Gpu, Drivers],
+        summary: "AMD GPU initialization failed",
+        next: "Check amdgpu firmware load results and PCIe errors before the failure.",
+        matches: |s| {
+            s.contains("amdgpu")
+                && (s.contains("fatal error during gpu init")
+                    || s.contains("amdgpu_device_ip_init failed"))
+        },
+    },
+    Rule {
+        id: "amd_timeout",
+        topics: &[Gpu, Drivers],
+        summary: "AMD GPU ring timed out",
+        next: "Check for GPU recovery or a reset after the timeout.",
+        matches: |s| s.contains("amdgpu") && s.contains("ring ") && s.contains(" timeout"),
+    },
+    Rule {
+        id: "suspend_failed",
+        topics: &[Sleep],
+        summary: "Suspend failed or was interrupted",
+        next: "Check for a device suspend failure or early wake event before the interrupted attempt.",
+        matches: |s| {
+            s.contains("some devices failed to suspend")
+                || s.contains("failed to suspend async")
+                || s.starts_with("failed to start system suspend")
+                || s.contains("pm: suspend failed")
+        },
+    },
+    Rule {
+        id: "resume_failed",
+        topics: &[Sleep],
+        summary: "Device resume failed",
+        next: "Check device power management messages around the resume attempt.",
+        matches: |s| {
+            s.contains("failed to resume async")
+                || s.contains("pm: failed to resume")
+                || s.contains("pm: resume failed")
+        },
+    },
 ];
 
 #[derive(Debug)]
 pub struct Scan {
     pub lines: usize,
+    pub initcall_timings: usize,
     counts: [usize; RULES.len()],
 }
 
 pub fn scan(mut input: impl BufRead) -> io::Result<Scan> {
     let mut scan = Scan {
         lines: 0,
+        initcall_timings: 0,
         counts: [0; RULES.len()],
     };
     let mut buf = Vec::new();
@@ -108,8 +197,11 @@ pub fn scan(mut input: impl BufRead) -> io::Result<Scan> {
         scan.lines += 1;
         buf.make_ascii_lowercase();
         let line = String::from_utf8_lossy(&buf);
+        if init_time(line.trim()).is_some() {
+            scan.initcall_timings += 1;
+        }
         for (count, rule) in scan.counts.iter_mut().zip(RULES) {
-            if (rule.matches)(line.trim_start()) {
+            if (rule.matches)(line.trim()) {
                 *count += 1;
             }
         }
@@ -123,6 +215,7 @@ pub fn scan(mut input: impl BufRead) -> io::Result<Scan> {
 #[derive(Serialize, Debug)]
 pub struct Finding {
     pub id: &'static str,
+    pub confidence: &'static str,
     pub summary: &'static str,
     pub next: &'static str,
     pub matches: usize,
@@ -144,6 +237,10 @@ impl Scan {
                 }
                 Some(Finding {
                     id: rule.id,
+                    confidence: match rule.id {
+                        "probe_timeout" | "suspend_failed" | "amd_timeout" => "medium",
+                        _ => "high",
+                    },
                     summary: rule.summary,
                     next: rule.next,
                     matches,

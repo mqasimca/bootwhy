@@ -9,5 +9,11 @@ case "$*" in
   'blame --no-pager --json=short')
     echo '[{"unit":"mock.device","time":2000000},{"unit":"PRIVATE_MARKER.service","time":1000000},{"unit":"fast.service","time":999999}]'
     ;;
+  'critical-chain --no-pager')
+    echo 'The time the unit took to start is printed after the "+" character.'
+    echo 'example.target @1min 2s'
+    echo '  `-PRIVATE_MARKER.service @250ms +2s'
+    echo '    `-example.mount +1min 1.5s'
+    ;;
   *) exit 2 ;;
 esac
